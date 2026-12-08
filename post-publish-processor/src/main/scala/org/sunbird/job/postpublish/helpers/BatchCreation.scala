@@ -100,4 +100,87 @@ trait BatchCreation {
     }
   }
 
+  // Activity Batch Creation Methods
+  def createActivityBatch(eData: java.util.Map[String, AnyRef], startDate: String)(implicit config: PostPublishProcessorConfig, httpUtil: HttpUtil) = {
+    val request = new java.util.HashMap[String, AnyRef]() {
+      {
+        put("request", new java.util.HashMap[String, AnyRef]() {
+          {
+            put("activityId", eData.get("identifier"))
+            put("activityType", eData.get("primaryCategory"))
+            put("name", eData.get("name"))
+            put("description", eData.getOrDefault("description", ""))
+            put("enrollmentType", "open")
+            put("startDate", startDate)
+            if (eData.containsKey("createdBy"))
+              put("createdBy", eData.get("createdBy"))
+            if (eData.containsKey("createdFor"))
+              put("createdFor", eData.get("createdFor"))
+            put("mentors", new java.util.ArrayList[String]())
+          }
+        })
+      }
+    }
+    val httpRequest = JSONUtil.serialize(request)
+    val httpResponse = httpUtil.post(config.activityBatchCreateAPIPath, httpRequest)
+    if (httpResponse.status == 200) {
+      logger.info("Activity Batch create success: " + httpResponse.body)
+    } else {
+      logger.error("Activity Batch create failed: " + httpResponse.status + " :: " + httpResponse.body)
+      throw new Exception("Activity Batch creation failed for " + eData.get("identifier"))
+    }
+  }
+
+  def isActivityBatchEligible(metadata: java.util.Map[String, AnyRef])(implicit config: PostPublishProcessorConfig): Boolean = {
+    if (MapUtils.isNotEmpty(metadata)) {
+      val primaryCategory = metadata.getOrDefault("primaryCategory", "").asInstanceOf[String]
+      val isEligible = config.activityBatchCategories.asScala.exists(category => 
+        StringUtils.equalsIgnoreCase(primaryCategory, category))
+      logger.info("Is Activity Batch eligible: " + isEligible + " for primaryCategory: " + primaryCategory + ", configured categories: " + config.activityBatchCategories)
+      isEligible
+    } else {
+      logger.warn("Metadata is empty, cannot determine if it's Activity Batch eligible")
+      false
+    }
+  }
+
+  def isActivityBatchExists(metadata: java.util.Map[String, AnyRef]): Boolean = {
+    val batchesStr = metadata.get("batches").asInstanceOf[String]
+    if (StringUtils.isBlank(batchesStr)) return false
+    try {
+      val batches = JSONUtil.deserialize[java.util.List[java.util.Map[String, AnyRef]]](batchesStr)
+      val batchExists = CollectionUtils.isNotEmpty(batches)
+      if(batchExists) logger.info("Activity has existing batches. Skipping creation.")
+      batchExists
+    } catch {
+      case e: Exception =>
+        logger.error("Failed to parse 'batches' metadata field. Skipping batch creation to avoid duplicates.", e)
+        true
+    }
+  }
+
+  def getActivityBatchDetails(identifier: String)(implicit neo4JUtil: Neo4JUtil, config: PostPublishProcessorConfig): util.Map[String, AnyRef] = {
+    logger.info("Process Activity Batch Creation for content: " + identifier)
+    val metadata = neo4JUtil.getNodeProperties(identifier)
+
+    // Check if it's Activity Batch eligible and no active batch exists
+    if (isActivityBatchEligible(metadata)(config) && !isActivityBatchExists(metadata)) {
+      val createdFor = metadata.get("createdFor").asInstanceOf[java.util.List[String]]
+      new util.HashMap[String, AnyRef]() {
+        {
+          put("identifier", identifier)
+          put("name", metadata.get("name"))
+          put("description", metadata.getOrDefault("description", ""))
+          put("createdBy", metadata.get("createdBy"))
+          put("primaryCategory", metadata.get("primaryCategory"))
+          if (CollectionUtils.isNotEmpty(createdFor))
+            put("createdFor", new util.ArrayList[String](createdFor))
+        }
+      }
+    } else {
+      logger.info("Skipping activity batch creation for " + identifier + " as it is not eligible or an active batch already exists.")
+      new util.HashMap[String, AnyRef]()
+    }
+  }
+
 }
